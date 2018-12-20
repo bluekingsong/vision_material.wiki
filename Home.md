@@ -7,3 +7,11 @@ Context Contrasted Feature and Gated Multi-scale Aggregation for Scene Segmentat
 #coding
 
 release python GIL in c/c++:  https://github.com/wking/cpython-extension/blob/master/spammify.c#L11
+
+#to explore
+
+deblurring text
+
+dewarping text
+
+unify models
