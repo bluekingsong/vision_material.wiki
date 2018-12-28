@@ -16,6 +16,8 @@ Understanding Convolution for Semantic Segmentation, 2017, todo
 
 MULTI-SCALE CONTEXT AGGREGATION BY DILATED CONVOLUTIONS, ICLR2016, todo
 
+Instance-Aware Semantic Segmentation via Multi-Task Network Cascades, CVPR2016 
+
 #coding
 
 release python GIL in c/c++:  https://github.com/wking/cpython-extension/blob/master/spammify.c#L11
