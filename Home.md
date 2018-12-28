@@ -2,6 +2,7 @@
 
 review: http://blog.qure.ai/notes/semantic-segmentation-deep-learning-review
 review: Recent progress in semantic image segmentation, https://link.springer.com/content/pdf/10.1007%2Fs10462-018-9641-3.pdf, 2018, progress and dataset
+report: http://www.cs.toronto.edu/~tingwuwang/semantic_segmentation.pdf
 
 source:  Fully Convolutional Networks for Semantic Segmentation
 
