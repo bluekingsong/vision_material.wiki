@@ -1,0 +1,30 @@
+- # reproduce east in handwritten date
+EAST: 
+$python calc_detect_pr.py single_east_data/valid_gt.txt EAST/checkpoint_path/model.ckpt-99991.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=1243/1357=0.916 recall=1243/1289=0.964
+iou=0.5 filed_name=handwritten_date precision=1235/1357=0.910 recall=1235/1289=0.958
+iou=0.7 filed_name=handwritten_date precision=1155/1357=0.851 recall=1155/1289=0.896
+iou=0.9 filed_name=handwritten_date precision=334/1357=0.246 recall=334/1289=0.259
+
+exp_v00:  try to reproduce east performance
+
+exp_v01:  study batch_size effect, set batch_size=1
+
+exp_v02:  study random scale augmentation effect, remove scale data augmentation
+$python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v02/model.ckpt-50001.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=1239/1442=0.859 recall=1239/1289=0.961
+iou=0.5 filed_name=handwritten_date precision=1230/1442=0.853 recall=1230/1289=0.954
+iou=0.7 filed_name=handwritten_date precision=1149/1442=0.797 recall=1149/1289=0.891
+iou=0.9 filed_name=handwritten_date precision=327/1442=0.227 recall=327/1289=0.254
+$python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v02/model.ckpt-60001.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=1238/1410=0.878 recall=1238/1289=0.960
+iou=0.5 filed_name=handwritten_date precision=1228/1410=0.871 recall=1228/1289=0.953
+iou=0.7 filed_name=handwritten_date precision=1138/1410=0.807 recall=1138/1289=0.883
+iou=0.9 filed_name=handwritten_date precision=326/1410=0.231 recall=326/1289=0.253
+
+exp_v03: reproduce by data_provider
+
+exp_v04: set batch_size=8
