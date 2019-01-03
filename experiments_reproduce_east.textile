@@ -7,6 +7,7 @@ iou=0.5 filed_name=handwritten_date precision=1235/1357=0.910 recall=1235/1289=0
 iou=0.7 filed_name=handwritten_date precision=1155/1357=0.851 recall=1155/1289=0.896
 iou=0.9 filed_name=handwritten_date precision=334/1357=0.246 recall=334/1289=0.259
 
+all exps based on exp_v00. 
 
 exp_v00:  try to reproduce east performance by df, failed, TODO: check reason
 $python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v00/model.ckpt-80001.txt
@@ -18,12 +19,30 @@ iou=0.9 filed_name=handwritten_date precision=341/1405=0.243 recall=341/1289=0.2
 
 
 exp_v01:  study batch_size effect, set batch_size=1, conclusion: has effect
+$python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v01/model.ckpt-800001.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=949/1044=0.909 recall=949/1289=0.736
+iou=0.5 filed_name=handwritten_date precision=836/1044=0.801 recall=836/1289=0.649
+iou=0.7 filed_name=handwritten_date precision=668/1044=0.640 recall=668/1289=0.518
+iou=0.9 filed_name=handwritten_date precision=85/1044=0.081 recall=85/1289=0.066
 
-exp_v02:  study random scale augmentation effect, remove scale data augmentation
+exp_v02:  study random scale augmentation effect, remove scale data augmentation. conclusion: no effect
+$python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v02/model.ckpt-80001.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=1238/1405=0.881 recall=1238/1289=0.960
+iou=0.5 filed_name=handwritten_date precision=1224/1405=0.871 recall=1224/1289=0.950
+iou=0.7 filed_name=handwritten_date precision=1148/1405=0.817 recall=1148/1289=0.891
+iou=0.9 filed_name=handwritten_date precision=312/1405=0.222 recall=312/1289=0.242
 
 exp_v03: reproduce by data_provider
+$python calc_detect_pr.py single_east_data/valid_gt.txt ckp_v03/model.ckpt-100001.txt
+usage: gt_text_filename pred_text_filename [score_thres]
+iou=0.3 filed_name=handwritten_date precision=1202/1280=0.939 recall=1202/1289=0.933
+iou=0.5 filed_name=handwritten_date precision=1191/1280=0.930 recall=1191/1289=0.924
+iou=0.7 filed_name=handwritten_date precision=1098/1280=0.858 recall=1098/1289=0.852
+iou=0.9 filed_name=handwritten_date precision=227/1280=0.177 recall=227/1289=0.176
 
-exp_v04: set batch_size=8
+exp_v04: set batch_size=8(exp_v00 batch size = 16), conclusion: 
 
 
 ---some more detail
