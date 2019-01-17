@@ -1,3 +1,5 @@
+predict by the upscale resize at training, otherwise would lead to bad performance
+
 higher input image resolution lead to better location accuracy for small objects ( better PR at high IOU) but lead to all objects hard to find at low IOU(0.3)
 
 low/high resolution compare:
