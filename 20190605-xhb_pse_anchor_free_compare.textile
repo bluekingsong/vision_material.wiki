@@ -29,11 +29,11 @@ field_name=value/诊断结论 RecallRatio=178/185=0.962
 
 required keys: iou=0.5 topk=1024
 num_gt_img=2302 num_pred_img=2303 num_merged_img=2302
-field_name=key/_临床诊断 RecallRatio=289/309=0.935
+field_name=key/_临床诊断 RecallRatio=292/309=0.945
 field_name=key/_出院诊断 RecallRatio=398/406=0.980
 field_name=key/_初步诊断 RecallRatio=63/67=0.940
 field_name=key/_印象 RecallRatio=24/25=0.960
-field_name=key/_病理诊断 RecallRatio=236/241=0.979
+field_name=key/_病理诊断 RecallRatio=235/241=0.975
 field_name=key/_诊断 RecallRatio=159/190=0.837
 field_name=key/_诊断意见 RecallRatio=57/58=0.983
 field_name=key/_诊断结果 RecallRatio=4/5=0.800
@@ -41,15 +41,15 @@ field_name=key/入院诊断 RecallRatio=271/272=0.996
 field_name=key/出院诊断 RecallRatio=1/1=1.000
 field_name=key/病理诊断 RecallRatio=3/3=1.000
 field_name=key/诊断 RecallRatio=109/115=0.948
-field_name=key/诊断结论 RecallRatio=160/185=0.865
+field_name=key/诊断结论 RecallRatio=159/185=0.859
 field_name=value/_临床诊断 RecallRatio=288/309=0.932
-field_name=value/_出院诊断 RecallRatio=384/406=0.946
+field_name=value/_出院诊断 RecallRatio=383/406=0.943
 field_name=value/_初步诊断 RecallRatio=59/67=0.881
 field_name=value/_印象 RecallRatio=25/25=1.000
-field_name=value/_病理诊断 RecallRatio=225/241=0.934
+field_name=value/_病理诊断 RecallRatio=224/241=0.929
 field_name=value/_诊断 RecallRatio=173/190=0.911
 field_name=value/_诊断意见 RecallRatio=58/58=1.000
-field_name=value/_诊断结果 RecallRatio=5/5=1.000
+field_name=value/_诊断结果 RecallRatio=4/5=0.800
 field_name=value/入院诊断 RecallRatio=266/272=0.978
 field_name=value/出院诊断 RecallRatio=1/1=1.000
 field_name=value/病理诊断 RecallRatio=3/3=1.000
