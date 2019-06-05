@@ -1,3 +1,5 @@
+iou=0.5/topk=500
+
 PSE:
 
 num_gt_img=2302 num_pred_img=1718 num_merged_img=1714
