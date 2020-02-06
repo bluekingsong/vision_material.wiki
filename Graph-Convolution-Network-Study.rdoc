@@ -1,9 +1,19 @@
-0. Mathematical backgrouds:
- 0.1 Spectral Graph Theory: 
+0. (Mathematical) backgrounds:
+ 0.0 Spectral Graph Theory: 
    lectures: http://www.math.ucsd.edu/~fan/cbms.pdf
+ 0.1 Coarsen Graph:
+   Weighted Graph Cuts Without Eigenvectors: A Multilevel Approach, 
+ 0.2 Graph Signal Processing
+   The Emerging Field of Signal Processing on Graphs: Extending High-Dimensional Data Analysis to Networks and other Irregular Domains
+
 1. Papers:
  1.0 Spectral Networks and Deep Locally Connected Networks on Graph, 2013, 
- 1.1 Convolutional Neural Networks on Graphs with Fast Localized Spectral Filtering, 2015, https://arxiv.org/pdf/1606.09375.pdf
+ 1.1 ** Convolutional Neural Networks on Graphs with Fast Localized Spectral Filtering, 2016, https://arxiv.org/pdf/1606.09375.pdf
       
 2. People:
  2.0 todo
+
+3. Lectures:
+ 3.0 Deep Learning on Graphs, a lecture for EPFL's master course A Network Tour of Data Science, 2016-12-21. https://doi.org/10.6084/m9.figshare.4491686
+ 3.1 Deep Learning on Graphs, an invited talk at the Deep Learning on Irregular Domains workshop of BMVC, 2017-09-17,  https://doi.org/10.6084/m9.figshare.5394805
+There is also implementations of the filters used in:
