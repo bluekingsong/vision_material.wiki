@@ -5,5 +5,5 @@
  1.0 Spectral Networks and Deep Locally Connected Networks on Graph, 2013
  1.1 Convolutional Neural Networks on Graphs with Fast Localized Spectral Filtering, 2015
  
-2. People
- 2.0 
+2. People:
+ 2.0 todo
