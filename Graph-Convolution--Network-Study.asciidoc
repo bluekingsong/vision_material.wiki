@@ -1,0 +1,9 @@
+0. Mathematical backgrouds:
+ 0.1 Spectral Graph Theory: 
+   lectures: http://www.math.ucsd.edu/~fan/cbms.pdf
+1. Papers:
+ 1.0 Spectral Networks and Deep Locally Connected Networks on Graph, 2013
+ 1.1 Convolutional Neural Networks on Graphs with Fast Localized Spectral Filtering, 2015
+ 
+2. People
+ 2.0 
