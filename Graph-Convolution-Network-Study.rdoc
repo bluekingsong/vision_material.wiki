@@ -16,4 +16,3 @@
 3. Lectures:
  3.0 Deep Learning on Graphs, a lecture for EPFL's master course A Network Tour of Data Science, 2016-12-21. https://doi.org/10.6084/m9.figshare.4491686
  3.1 Deep Learning on Graphs, an invited talk at the Deep Learning on Irregular Domains workshop of BMVC, 2017-09-17,  https://doi.org/10.6084/m9.figshare.5394805
-There is also implementations of the filters used in:
