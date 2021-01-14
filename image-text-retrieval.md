@@ -5,7 +5,7 @@ multi-modality retriveal:
 image-retrieval:
 
   "Combination of Multiple Global Descriptors for Image Retrieval", https://arxiv.org/pdf/1903.10663.pdf
-   ![cgd](http://pailitao-ai.oss-cn-zhangjiakou.aliyuncs.com/kesi/other_files/cgd.jpg)
+   ![cgd](https://github.com/naver/cgd/blob/master/figures/architecture.png)
 
   "todo: Deep randomized ensembles for metric learning"
 
