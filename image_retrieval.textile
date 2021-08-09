@@ -1,0 +1,6 @@
+
+* large scale face recognition
+  
+  * An Efficient Training Approach for Very Large Scale Face Recognition
+  
+  * Partial FC: Training 10 Million Identities on a Single Machine
