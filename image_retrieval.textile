@@ -4,3 +4,5 @@
   * An Efficient Training Approach for Very Large Scale Face Recognition
   
   * Partial FC: Training 10 Million Identities on a Single Machine
+
+  * SphereFace2: Binary Classification is All You Need for Deep Face Recognition
