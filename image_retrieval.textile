@@ -9,4 +9,6 @@
 
   * A Theoretically Sound Upper Bound on the Triplet Loss for Improving the Efficiency of Deep Distance Metric Learning   softmax v.s. triplet loss
 
-  
+  * Classification is a Strong Baseline for Deep Metric Learning
+
+  *
