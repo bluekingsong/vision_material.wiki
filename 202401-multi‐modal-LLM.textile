@@ -4,4 +4,4 @@
  solution: add DINOv2 feature to image features with CLIP feature, interleaved concat/additive
 
 
-===V∗: Guided Visual Search as a Core Mechanism in Multimodal LLMs: 
+===V∗: Guided Visual Search as a Core Mechanism in Multimodal LLMs:  divide whole image to sub-images then identity the target area to answer the question. (VQA)
