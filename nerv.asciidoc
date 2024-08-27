@@ -1,0 +1,882 @@
+import os
+from cmath import sqrt
+from math import ceil,floor
+from einops import rearrange
+from time import time
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from PIL import Image
+from torch.nn import init
+import math
+
+class Sin(nn.Module):
+    def __init__(self, inplace: bool = False):
+        super(Sin, self).__init__()
+
+    def forward(self, input):
+        return torch.sin(input)
+# class ConvBlock(nn.Module):
+#     def __init__(self, **kargs):
+#         super().__init__()
+#         new_ngf = kargs['new_ngf']
+#         ngf = kargs['ngf']
+#         # self.norm0 = NormLayer(kargs['norm'], ngf)
+#         self.norm1 = NormLayer(kargs['norm'], new_ngf//2)
+#         self.conv1 = nn.Conv2d(ngf, new_ngf//2, 3, 1, 1, bias=kargs['bias'])
+#         self.act = ActivationLayer(kargs['act'])
+#         self.norm2 = NormLayer(kargs['norm'], new_ngf)
+#         self.conv2 = nn.Conv2d(new_ngf//2, new_ngf, 3, 1, 1, bias=kargs['bias'])
+#         # self.norm3 = NormLayer(kargs['norm'], kargs['new_ngf'])
+#         # self.conv3 = nn.Conv2d(new_ngf , new_ngf, 3, 1, 1, bias=kargs['bias'])
+#     def forward(self, x):
+#         # x = self.norm0(x)
+#         x = self.conv1(x)
+#         x = self.norm1(x)
+#         x = self.act(x)
+#         x = self.conv2(x)
+#         x = self.norm2(x)
+#         x = self.act(x)
+#         # x = self.conv3(x)
+#         # x = self.norm3(x)
+#         # x = self.act(x)
+        return x
+class ConvBlock(nn.Module):
+    def __init__(self, layers, **kargs):
+        super(ConvBlock, self).__init__()
+        self.channel_reduction = kargs.get('channel_reduction', False)
+        self.layers = kargs.get('layers', 2)
+        new_ngf = kargs['new_ngf']
+        ngf = kargs['ngf']
+
+        self.conv_layers = nn.ModuleList()
+        self.norm_layers = nn.ModuleList()
+        self.act_layers = nn.ModuleList()
+        if self.channel_reduction:
+            for i in range(layers):
+                in_channels = ngf if i == 0 else out_channels
+                # if in_channels<new_ngf:
+                #     in_channels = new_ngf
+                out_channels = ngf // (2 ** (i + 1)) if i < layers - 1 else new_ngf
+                if out_channels<new_ngf:
+                    out_channels = new_ngf
+                self.conv_layers.append(nn.Conv2d(in_channels, out_channels, 3, 1, 1, bias=kargs['bias']))
+                self.norm_layers.append(NormLayer(kargs['norm'], out_channels))
+                self.act_layers.append(ActivationLayer(kargs['act']))
+        else:
+            for i in range(layers):
+                in_channels = ngf if i == 0 else out_channels
+                # if in_channels<ngf:
+                #     in_channels = ngf
+                out_channels = max(new_ngf // (2 ** (self.layers - i - 1)),ngf) if i < layers - 1 else new_ngf
+
+                self.conv_layers.append(nn.Conv2d(in_channels, out_channels, 3, 1, 1, bias=kargs['bias']))
+                self.norm_layers.append(NormLayer(kargs['norm'], out_channels))
+                self.act_layers.append(ActivationLayer(kargs['act']))
+
+    def forward(self, x):
+        for i in range(len(self.conv_layers)):
+            print('---- CONV layer=', i)
+            x = self.conv_layers[i](x)
+            print('conv=', torch.sum(x).item(), x.shape)
+            if torch.isnan(x).any():
+                print(f'NaN detected after conv layer {i}')
+            x = self.norm_layers[i](x)
+            print('norm=', torch.sum(x).item(), x.shape)
+            if torch.isnan(x).any():
+                print(f'NaN detected after norm layer {i}')
+            x = self.act_layers[i](x)
+            print('act=', torch.sum(x).item(), x.shape)
+            if torch.isnan(x).any():
+                print(f'NaN detected after activation layer {i}')
+        return x
+def ActivationLayer(act_type):
+    if act_type == 'relu':
+        act_layer = nn.ReLU(True)
+    elif act_type == 'leaky':
+        act_layer = nn.LeakyReLU(inplace=True)
+    elif act_type == 'leaky01':
+        act_layer = nn.LeakyReLU(negative_slope=0.1, inplace=True)
+    elif act_type == 'relu6':
+        act_layer = nn.ReLU6(inplace=True)
+    elif act_type == 'gelu':
+        act_layer = nn.GELU()
+    elif act_type == 'sin':
+        act_layer = torch.sin
+    elif act_type == 'swish':
+        act_layer = nn.SiLU(inplace=True)
+    elif act_type == 'softplus':
+        act_layer = nn.Softplus()
+    elif act_type == 'hardswish':
+        act_layer = nn.Hardswish(inplace=True)
+    elif act_type == 'none':
+        act_layer = nn.Identity() #F.scaled_dot_product_attention        
+    else:
+        raise KeyError(f"Unknown activation function {act_type}.")
+
+    return act_layer
+
+
+def NormLayer(norm_type, ch_width):    
+    if norm_type == 'none':
+        norm_layer = nn.Identity() #F.scaled_dot_product_attention
+    elif norm_type == 'bn': # nn.LayerNorm
+        norm_layer = nn.BatchNorm2d(num_features=ch_width)
+    elif norm_type == 'in':
+        norm_layer = nn.InstanceNorm2d(num_features=ch_width)
+    elif norm_type == 'gn':
+        norm_layer = nn.GroupNorm(ch_width//2, num_channels=ch_width)
+    else:
+        raise NotImplementedError
+
+    return norm_layer
+
+
+class CustomConv(nn.Module):
+    def __init__(self, **kargs):
+        super(CustomConv, self).__init__()
+
+        ngf, new_ngf, stride = kargs['ngf'], kargs['new_ngf'], kargs['stride']
+        self.conv_type = kargs['conv_type']
+        if self.conv_type == 'conv':
+            self.conv = nn.Conv2d(ngf, new_ngf * stride * stride, 3, 1, 1, bias=kargs['bias'])
+            self.up_scale = nn.PixelShuffle(stride)
+        elif self.conv_type == 'deconv':
+            self.conv = nn.ConvTranspose2d(ngf, new_ngf, stride, stride)
+            self.up_scale = nn.Identity()
+        elif self.conv_type == 'bilinear':
+            self.conv = nn.Upsample(scale_factor=stride, mode='bilinear', align_corners=True)
+            self.up_scale = nn.Conv2d(ngf, new_ngf, 2*stride+1, 1, stride, bias=kargs['bias'])
+
+    def forward(self, x):
+        out = self.conv(x)
+        return self.up_scale(out)
+
+
+def MLP(dim_list, act='relu', bias=True):
+    act_fn = ActivationLayer(act)
+    fc_list = []
+    for i in range(len(dim_list) - 1):
+        fc_list += [nn.Linear(dim_list[i], dim_list[i+1], bias=bias), act_fn]
+    return nn.Sequential(*fc_list)
+
+class UpConv(nn.Module):
+    def __init__(self, **kargs):
+        super(UpConv, self).__init__()
+        ks, ngf, new_ngf, strd = kargs['ks'], kargs['ngf'], kargs['new_ngf'], kargs['strd']
+        if  kargs['conv_type']  == 'pshuffel':
+            self.upconv = nn.Sequential(
+                nn.Conv2d(ngf, new_ngf * strd * strd, ks, 1, ceil((ks - 1) // 2), bias=kargs['bias']),
+                nn.PixelShuffle(strd) if strd !=1 else nn.Identity(),
+            )
+        elif  kargs['conv_type']  == 'trans_conv':
+            self.upconv = nn.ConvTranspose2d(ngf, new_ngf, 2*strd, strd, strd // 2,output_padding=strd % 2)
+        elif  kargs['conv_type']  == 'interpolate':
+            self.upconv = nn.Sequential(
+                nn.Upsample(scale_factor=strd, mode='bilinear',),
+                nn.Conv2d(ngf, new_ngf, strd + ks, 1, ceil((ks + strd -1) / 2), bias=kargs['bias'])
+            )
+
+    def forward(self, x):
+        return self.upconv(x)
+
+
+class DownConv(nn.Module):
+    def __init__(self, **kargs):
+        super(DownConv, self).__init__()
+        ks, ngf, new_ngf, strd = kargs['ks'], kargs['ngf'], kargs['new_ngf'], kargs['strd']
+        if kargs['conv_type'] == 'pshuffel':
+            self.downconv = nn.Sequential(
+                nn.PixelUnshuffle(strd) if strd != 1 else nn.Identity(),
+                nn.Conv2d(ngf * strd ** 2, new_ngf, ks, 1, ceil((ks - 1) // 2), bias=kargs['bias'])
+            )
+        elif kargs['conv_type'] == 'conv':
+            self.downconv = nn.Conv2d(ngf, new_ngf, ks + strd, strd, ceil(ks / 2), bias=kargs['bias'])
+        elif kargs['conv_type'] == 'interpolate':
+            self.downconv = nn.Sequential(
+                nn.Upsample(scale_factor=1. / strd, mode='bilinear', ),
+                nn.Conv2d(ngf, new_ngf, ks + strd, 1, ceil((ks + strd - 1) / 2), bias=kargs['bias'])
+            )
+
+    def forward(self, x):
+        return self.downconv(x)
+class Conv_Up_Block(nn.Module):
+    def __init__(self, **kargs):
+        super().__init__()
+        ngf = kargs['ngf']
+        new_ngf = kargs['new_ngf']
+        conv = UpConv if kargs['dec_block'] else DownConv
+        if ngf <= new_ngf:
+            factor = 4
+            self.conv1 = conv(ngf=ngf, new_ngf=ngf // factor, strd=kargs['strd'], ks=kargs['ks'],conv_type=kargs['conv_type'], bias=kargs['bias'])
+            self.conv2 = nn.Conv2d(ngf // factor, new_ngf, 3, 1, 1, bias=kargs['bias'])
+        else:
+            self.conv1 = nn.Conv2d(ngf, new_ngf, 3, 1, 1, bias=kargs['bias'])
+            self.conv2 = conv(ngf=new_ngf, new_ngf=new_ngf, stride=kargs['strd'], ks=kargs['ks'],conv_type=kargs['conv_type'], bias=kargs['bias'])
+        self.norm1 = NormLayer(kargs['norm'], ngf // factor)
+        self.norm2 = NormLayer(kargs['norm'], kargs['new_ngf'])
+        self.act = ActivationLayer(kargs['act'])
+
+    def forward(self, x):
+        return self.act(self.norm2(self.conv2(self.act(self.norm1(self.conv1(x))))))
+class NeRVBlock(nn.Module):
+    def __init__(self, **kargs):
+        super().__init__()
+        conv = UpConv if kargs['dec_block'] else DownConv
+        self.conv = conv(ngf=kargs['ngf'], new_ngf=kargs['new_ngf'], strd=kargs['strd'], ks=kargs['ks'],
+            conv_type=kargs['conv_type'], bias=kargs['bias'])
+        self.norm = NormLayer(kargs['norm'], kargs['new_ngf'])
+        self.act = ActivationLayer(kargs['act'])
+
+    def forward(self, x):
+        return self.act(self.norm(self.conv(x)))
+
+class ResBlock(nn.Module):
+    def __init__(self, **kargs):
+
+        super(ResBlock, self).__init__()
+        m = []
+        for i in range(2):
+            m.append(nn.Conv2d(ngf, ngf, kargs['ks'],kargs['ks']//2, bias=kargs['bias']))
+            m.append(NormLayer(kargs['norm'], kargs['new_ngf']))
+            m.append(ActivationLayer(kargs['act']))
+
+        self.body = nn.Sequential(*m)
+        self.res_scale = kargs['res_scale']
+
+    def forward(self, x):
+        res = self.body(x).mul(self.res_scale)
+        res += x
+        return res
+class BottleneckResBlock(nn.Module):
+    def __init__(self, **kargs):
+
+        super(BottleneckResBlock, self).__init__()
+        ngf = kargs['ngf']
+        m = []
+        m.append(nn.Conv2d(ngf, ngf//2, 1,1, bias=False))
+        m.append(NormLayer(kargs['norm'], ngf//4))
+        m.append(ActivationLayer(kargs['act']))
+
+        m.append(nn.Conv2d(ngf//2, ngf//2, 3,1,1, bias=kargs['bias']))
+        m.append(NormLayer(kargs['norm'], ngf//4))
+        m.append(ActivationLayer(kargs['act']))
+
+        m.append(nn.Conv2d(ngf//2,ngf, 1,1, bias=False))
+        m.append(NormLayer(kargs['norm'], ngf))
+        # m.append(ActivationLayer(kargs['act']))
+
+        # for i in range(2):
+        #     m.append(nn.Conv2d(ngf//2**i, ngf//2**(i+1), kargs['ks'],kargs['ks']//2, bias=kargs['bias']))
+        #     m.append(NormLayer(kargs['norm'], kargs['new_ngf']))
+        #     if i == 0:
+        #         m.append(ActivationLayer(kargs['act']))
+        self.act = ActivationLayer(kargs['act'])
+        self.body = nn.Sequential(*m)
+        self.res_scale = kargs['res_scale']
+
+    def forward(self, x):
+        res = self.body(x).mul(self.res_scale)
+        res += x
+        res = self.act(res)
+        return res
+class PatchEmbed3D(nn.Module):
+    """ Video to Patch Embedding.
+
+    Args:
+        patch_size (int): Patch token size. Default: (2,4,4).
+        in_chans (int): Number of input video channels. Default: 3.
+        embed_dim (int): Number of linear projection output channels. Default: 96.
+        norm_layer (nn.Module, optional): Normalization layer. Default: None
+    """
+    def __init__(self, patch_size=(2,4,4), in_chans=3, embed_dim=96, norm_layer=None):
+        super().__init__()
+        self.patch_size = patch_size
+
+        self.in_chans = in_chans
+        self.embed_dim = embed_dim
+
+        self.proj = nn.Conv3d(in_chans, embed_dim, kernel_size=patch_size, stride=patch_size)
+        if norm_layer is not None:
+            self.norm = norm_layer(embed_dim)
+        else:
+            self.norm = None
+
+    def forward(self, x):
+        """Forward function."""
+        # padding
+        _, _, D, H, W = x.size()
+        if W % self.patch_size[2] != 0:
+            x = F.pad(x, (0, self.patch_size[2] - W % self.patch_size[2]))
+        if H % self.patch_size[1] != 0:
+            x = F.pad(x, (0, 0, 0, self.patch_size[1] - H % self.patch_size[1]))
+        if D % self.patch_size[0] != 0:
+            x = F.pad(x, (0, 0, 0, 0, 0, self.patch_size[0] - D % self.patch_size[0]))
+
+        x = self.proj(x)  # B C D Wh Ww
+        if self.norm is not None:
+            D, Wh, Ww = x.size(2), x.size(3), x.size(4)
+            x = x.flatten(2).transpose(1, 2)
+            x = self.norm(x)
+            x = x.transpose(1, 2).view(-1, self.embed_dim, D, Wh, Ww)
+
+        return x
+
+class Generator3(nn.Module):
+    def __init__(self, **kargs):
+        super().__init__()
+        self.mult = kargs['mult']
+        ks_dec1, ks_dec2 = [int(x) for x in kargs['ks'].split('_')]
+        self.layer_fusion = kargs['layer_fusion']
+        ngf = kargs['ngf']
+        self.num_key_static = kargs['num_key_static']
+        self.num_key_dynmic = kargs['num_key_dynamic']
+        self.num_frames = kargs['num_frames']
+        self.fc_h, self.fc_w, self.fc_dim = [int(x) for x in kargs['fc_hw_dim'].split('_')]
+        self.dfc_h, self.dfc_w, self.dfc_dim = [int(x) for x in kargs['dfc_hw_dim'].split('_')]
+        self.st_ind = self.get_uniform_samples(0, self.num_frames, self.num_key_static-1)
+        # self.st_ind_tensor = torch.tensor(self.st_ind)
+        self.register_buffer('st_ind_tensor', torch.tensor(self.st_ind))
+        ngf = kargs['ngf']
+
+        self.dt_block = ConvBlock(ngf=self.dfc_dim, new_ngf=ngf,bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'],layers=2,channel_reduction=False)
+        
+        print('ngf=',self.fc_dim, 'new_ngf=',ngf,'bias=',kargs['bias'], 'norm=',kargs['norm'], 'act=',kargs['act'],'layers=',2)
+
+        self.st_block = ConvBlock(ngf=self.fc_dim, new_ngf=ngf,bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'],layers=2,channel_reduction=False)
+
+        self.res = False if ('res' not in kargs) else kargs['res']
+        self.csa = kargs['csa']
+        self.head_num = kargs['head_num']
+        self.qknorm = False
+        self.latent = kargs['latent']
+        self.sd3latent = kargs.get('sd3latent', False)
+        if self.sd3latent:
+            self.LeakyRelu = nn.LeakyReLU(negative_slope=5e-2)
+        if self.csa:
+            # self.norm = nn.InstanceNorm2d(ngf)
+            self.q = nn.Conv2d(ngf, self.head_num * ngf, kernel_size=3,padding=1, bias=False)
+            self.k = nn.Conv2d(ngf, self.head_num * ngf, kernel_size=3,padding=1,bias=False)
+            self.v = nn.Conv2d(ngf, self.head_num * ngf, kernel_size=3,padding=1, bias=False)
+            if kargs['qknorm']:
+                self.qknorm = True
+                self.qknorm = True
+                if self.res:
+                    self.norm_q = nn.LayerNorm(self.dfc_h * self.dfc_w*kargs['stride_list'][0], elementwise_affine=False)
+                    self.norm_k = nn.LayerNorm(self.dfc_h * self.dfc_w*kargs['stride_list'][0], elementwise_affine=False)
+                else:
+                    self.norm_q = nn.LayerNorm(self.dfc_h * self.dfc_w, elementwise_affine=False)
+                    self.norm_k = nn.LayerNorm(self.dfc_h * self.dfc_w, elementwise_affine=False)
+            # self.to_out = nn.Conv2d(self.head_num*ngf, ngf, kernel_size=1)
+            self.to_out = ConvBlock(ngf=self.head_num*ngf, new_ngf=ngf,bias=False, norm=kargs['norm'], act=kargs['act'],layers=3,channel_reduction=True)
+            self.attn_soft = nn.Softmax(dim=-1)
+        # self.res = False if ('res' not in kargs) else kargs['res']
+        # BUILD CONV LAYERS
+        self.t_input = False if ('t_input' not in kargs) else kargs['t_input']
+        if self.res:
+            self.dt_res_block = BottleneckResBlock(ngf=ngf,res_scale=0.1,bias=kargs['bias'],norm=kargs['norm'], act=kargs['act'])
+            self.st_res_block = BottleneckResBlock(ngf=ngf,res_scale=0.1,bias=kargs['bias'],norm=kargs['norm'], act=kargs['act'])
+            new_ngf = ngf
+            
+            self.layers, self.head_layers = [nn.ModuleList() for _ in range(2)]
+
+            new_ngf = max(round(ngf // kargs['reduction']), kargs['lower_width'])
+
+            for i, strd in enumerate(kargs['stride_list']):
+                reduction = sqrt(strd) if kargs['reduction']==-1 else kargs['reduction']
+                if i == 0:
+                    # expand channel width at first stage
+                    new_ngf = int(ngf * kargs['expansion'])
+                else:
+                    # change the channel width for each stage
+                    new_ngf = max(round(ngf // kargs['reduction']), kargs['lower_width'])
+                if i == 0:
+                    self.dt_upsample_block = NeRVBlock(dec_block=True, conv_type='pshuffel', ngf=ngf, new_ngf=new_ngf,ks=ks_dec1, strd=strd, bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'])
+                    self.st_upsample_block = NeRVBlock(dec_block=True, conv_type='pshuffel', ngf=ngf, new_ngf=new_ngf,ks=ks_dec1, strd=strd, bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'])
+                    
+                    self.fuse_res_block = BottleneckResBlock(ngf=ngf,res_scale=0.1,bias=kargs['bias'],norm=kargs['norm'], act=kargs['act'])
+                    for j in range(kargs['num_blocks']):
+                        self.layers.append(nn.Identity())
+                else:
+                    for j in range(kargs['num_blocks']):
+                        if j ==0:
+                            cur_blk = NeRVBlock(dec_block=True, conv_type='pshuffel', ngf=ngf, new_ngf=new_ngf,ks=ks_dec2, strd=strd, bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'])
+                        else :
+                            cur_blk = BottleneckResBlock(ngf=new_ngf,res_scale=0.1,bias=kargs['bias'],norm=kargs['norm'], act=kargs['act'])
+                        self.layers.append(cur_blk)
+                        ngf = new_ngf
+                head_layer = nn.ModuleList([None for j in range(kargs['num_blocks'])])
+                if kargs['sin_res']:
+                    if i == len(kargs['stride_list']) - 1:
+                        if kargs['latent']:
+                            head_layer[-1] = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                        elif self.sd3latent:
+                            head_layer[-1] = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                        else:
+                            head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                    else:
+                        pass
+                else:
+                    if kargs['latent']:
+                        head_layer = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                    elif kargs['sd3latent']:
+                        head_layer = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                    else:
+                        head_layer = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                    # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                _ = [self.head_layers.append(hl) for hl in head_layer]
+                # self.head_layers.append(head_layer)
+            pass
+        elif self.t_input:
+            self.pos_b,self.pos_l = [float(x) for x in kargs['embed'].split('_')]
+            self.t_dim = kargs['t_dim']
+            self.pe_t = PositionalEncoding(pe_embed_b=self.pos_b, pe_embed_l=self.pos_l)
+            stem_dim, stem_num = [int(x) for x in kargs['stem_dim_num'].split('_')]
+            mlp_dim_list = [kargs['embed_length']] + [stem_dim] * stem_num + [self.t_dim]
+            self.stem_t = NeRV_MLP(dim_list=mlp_dim_list, act=kargs['act'])
+            self.layers, self.head_layers, self.t_layers, self.norm_layers = [nn.ModuleList() for _ in range(4)]
+            for i, strd in enumerate(kargs['stride_list']):
+                reduction = sqrt(strd) if kargs['reduction']==-1 else kargs['reduction']
+                if i == 0:
+                    # expand channel width at first stage
+                    new_ngf = int(ngf * kargs['expansion'])
+                else:
+                    # change the channel width for each stage
+                    new_ngf = max(round(ngf // kargs['reduction']), kargs['lower_width'])
+                
+                for j in range(kargs['num_blocks']):
+                    self.t_layers.append(NeRV_MLP(dim_list=[self.t_dim, 2*ngf], act=kargs['act']))
+                    self.norm_layers.append(nn.InstanceNorm2d(ngf, affine=False))
+                    if i==0 and j==0:
+                        cur_blk = Conv_Up_Block(dec_block=True,ngf=ngf, new_ngf=new_ngf, strd=strd,ks=min(ks_dec1+2*i, ks_dec2), bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'], conv_type='pshuffel')
+                    else:
+                        cur_blk = NeRVBlock(dec_block=True, conv_type='pshuffel', ngf=ngf, new_ngf=new_ngf,ks=min(ks_dec1+2*i, ks_dec2), strd=1 if j else strd, bias=True, norm=kargs['norm'], act=kargs['act'])
+
+                    self.layers.append(cur_blk)
+                    ngf = new_ngf
+                head_layer = nn.ModuleList([None for j in range(kargs['num_blocks'])])
+                if kargs['sin_res']:
+                    if i == len(kargs['stride_list']) - 1:
+                        if kargs['latent']:
+                            head_layer[-1] = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                        elif self.sd3latent:
+                            head_layer[-1] = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                        else:
+                            head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                    else:
+                        pass
+                else:
+                    if kargs['latent']:
+                        head_layer = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                    elif kargs['sd3latent']:
+                        head_layer = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                    else:
+                        head_layer = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                    # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                _ = [self.head_layers.append(hl) for hl in head_layer]
+                # self.head_layers.append(head_layer)
+        else:
+            self.layers, self.head_layers = [nn.ModuleList() for _ in range(2)]
+
+            for i, strd in enumerate(kargs['stride_list']):
+                reduction = sqrt(strd) if kargs['reduction']==-1 else kargs['reduction']
+                if i == 0:
+                    # expand channel width at first stage
+                    new_ngf = int(ngf * kargs['expansion'])
+                else:
+                    # change the channel width for each stage
+                    new_ngf = max(round(ngf // kargs['reduction']), kargs['lower_width'])
+                for j in range(kargs['num_blocks']):
+                    if i==0 and j==0:
+                        cur_blk = Conv_Up_Block(dec_block=True,ngf=ngf, new_ngf=new_ngf, strd=strd,ks=min(ks_dec1+2*i, ks_dec2), bias=kargs['bias'], norm=kargs['norm'], act=kargs['act'], conv_type='pshuffel')
+                    else:
+                        cur_blk = NeRVBlock(dec_block=True, conv_type='pshuffel', ngf=ngf, new_ngf=new_ngf,ks=min(ks_dec1+2*i, ks_dec2), strd=1 if j else strd, bias=True, norm=kargs['norm'], act=kargs['act'])
+                    self.layers.append(cur_blk)
+                    ngf = new_ngf
+                head_layer = nn.ModuleList([None for j in range(kargs['num_blocks'])])
+                if kargs['sin_res']:
+                    if i == len(kargs['stride_list']) - 1:
+                        if kargs['latent']:
+                            head_layer[-1] = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                        elif self.sd3latent:
+                            head_layer[-1] = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                        else:
+                            head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer[-1] = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                        # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                    else:
+                        pass
+                else:
+                    if kargs['latent']:
+                        head_layer = nn.Conv2d(ngf, 4, 1, 1, bias=kargs['bias'])
+                    elif kargs['sd3latent']:
+                        head_layer = nn.Conv2d(ngf, 16, 1, 1, bias=kargs['bias'])
+                    else:
+                        head_layer = nn.Conv2d(ngf, 3, 1, 1, bias=kargs['bias'])
+                    # head_layer = nn.Conv2d(ngf, 3, 3, 1, 1, bias=kargs['bias'])
+                _ = [self.head_layers.append(hl) for hl in head_layer]
+                # self.head_layers.append(head_layer)
+        self.sigmoid = kargs['sigmoid']
+
+    def find_near(self,tid):
+        if tid == self.st_ind[-1]:
+            return len(self.st_ind) - 1, 0.5, len(self.st_ind) - 1, 0.5
+        for i in range(len(self.st_ind)):
+            if self.st_ind[i] <= tid:
+                lowind = i
+                low_dis = abs(tid - self.st_ind[lowind])
+                uppind = i + 1 if i < len(self.st_ind) - 1 else len(self.st_ind) - 1
+                upp_dis = abs(self.st_ind[uppind] - tid)
+        low_weight = upp_dis / (low_dis + upp_dis)
+        upp_weight = low_dis / (low_dis + upp_dis)
+        return lowind, low_weight, uppind, upp_weight
+
+    def get_uniform_samples(self, start, end, num):
+        # 计算步长
+        step = round((end - start) / (num))
+
+        # 生成均匀划分的数字列表
+        samples = [round(start + i * step) for i in range(num)]
+
+        # 确保列表中包含第一个和最后一个数字
+        samples[0] = start
+        # samples[-1] = end - 1 31.20
+        samples.append(end - 1)
+
+        return samples
+    def custom_forward(self, time_ind, batch_st_codes, batch_dt_codes):
+        device, dtype = batch_st_codes.device, batch_st_codes.dtype
+        timings = {}
+        out_list = []
+        start_time = time()
+
+        b = len(time_ind)
+        t0 = time() 
+
+        low_ind = torch.searchsorted(self.st_ind_tensor, time_ind, right=True) - 1
+        low_ind = torch.clamp(low_ind, min=0)
+
+        upp_ind = torch.searchsorted(self.st_ind_tensor, time_ind, right=True)
+        upp_ind = torch.clamp(upp_ind, max=len(self.st_ind)-1)
+
+        low_dis = torch.abs(time_ind - self.st_ind_tensor[low_ind])
+        upp_dis = torch.abs(self.st_ind_tensor[upp_ind] - time_ind)
+
+        total_dis = low_dis + upp_dis
+        low_weight = upp_dis / total_dis
+        low_weight = low_weight.masked_fill(torch.isnan(low_weight), 0.0)
+
+        upp_weight = low_dis / total_dis
+        upp_weight = upp_weight.masked_fill(torch.isnan(upp_weight), 1.0)
+        timings['find_near2'] = time() - t0
+        t1 = time()
+
+        batch_st_codes = batch_st_codes.view(b * self.num_key_static, batch_st_codes.shape[2], batch_st_codes.shape[3], batch_st_codes.shape[4])
+
+        low_indices = low_ind + self.num_key_static * torch.arange(0, b, dtype=torch.long, device=low_ind.device)
+        upp_indices = upp_ind + self.num_key_static * torch.arange(0, b, dtype=torch.long, device=low_ind.device)
+        static_code_2 = torch.index_select(batch_st_codes, 0, low_indices) * low_weight[:, None,None,None].to(device, dtype) + torch.index_select(batch_st_codes, 0, upp_indices) * upp_weight[:, None,None,None].to(device, dtype)
+        static_output = self.st_block(static_code_2)
+        timings['compute_static_codes2'] = time() - t1  
+
+        t2 = time()
+        if self.num_frames == self.num_key_dynmic:
+            upsample_dynamic_code = F.interpolate(batch_dt_codes.view(b * self.num_frames, self.dfc_dim, batch_dt_codes.shape[3], batch_dt_codes.shape[4]), size=(self.dfc_h, self.dfc_w), mode='bilinear', align_corners=True)
+        else:
+            upsample_dynamic_code = F.interpolate(batch_dt_codes.permute(0, 2, 1, 3, 4),
+                                                size=(self.num_frames, self.dfc_h, self.dfc_w),
+                                                mode='trilinear', align_corners=True).permute(0, 2, 1, 3, 4).reshape(b * self.num_frames, self.dfc_dim, self.dfc_h, self.dfc_w)
+        dynamic_code = upsample_dynamic_code[time_ind + self.num_frames * torch.arange(0, b, dtype=torch.long, device=time_ind.device)]
+
+        dynamic_output = self.dt_block(dynamic_code)
+        timings['compute_dynamic_codes'] = time() - t2
+        print('after st and dt blocks, sign ', torch.sum(batch_st_codes).item(), torch.sum(static_code_2).item(), torch.sum(static_output).item(), 
+                                               torch.sum(batch_dt_codes).item(), torch.sum(dynamic_code).item(), torch.sum(dynamic_output).item())
+        #dynamic_output = self.dt_block(dynamic_code)
+        # print(f'{time_ind[0]}:{torch.equal(dynamic_output.squeeze(),self.zero_dt_code)}')
+        if self.res:
+            static_output = self.st_res_block(static_output)
+            dynamic_output = self.dt_res_block(dynamic_output)
+            static_output = self.st_upsample_block(static_output)
+            dynamic_output = self.dt_upsample_block(dynamic_output)
+            query = self.q(static_output)
+            key = self.k(dynamic_output)
+            value = self.v(dynamic_output)
+            h = query.size(-2)
+            w = query.size(-1)
+            dim = query.size(-3)
+            query = query.flatten(-2, -1)
+            key = key.flatten(-2, -1)
+            if self.qknorm:
+                query = self.norm_q(query)
+                key = self.norm_k(key)
+            value = value.flatten(-2, -1)
+            query = rearrange(query,'b (h d) n -> b h d n ',h=self.head_num)
+            key = rearrange(key, 'b (h d) n -> b h d n ', h=self.head_num)
+            value = rearrange(value, 'b (h d) n -> b h d n ', h=self.head_num)
+            
+            # attn_map = torch.matmul(query, key.transpose(-1, -2))
+            #todo  除以缩放因子
+            # attn_map = self.attn_soft(attn_map)
+            # output = torch.matmul(attn_map, value)
+            # output = rearrange(output,'b h d n -> b (h d) n' )
+            output = F.scaled_dot_product_attention(query, key,value)
+            if torch.isnan(output).any():
+                print('output1 contains nan')
+                exit()
+            output = rearrange(output,'b h d n -> b (h d) n' )
+            output = output.view(b, -1, h, w)
+            output = self.to_out(output)
+            if torch.isnan(output).any():
+                print('output2 contains nan')
+                exit()
+            output = output + static_output
+            if torch.isnan(output).any():
+                print('output3 contains nan')
+                exit()
+            output = self.fuse_res_block(output)
+            print('2165 fuse_res_block output=', torch.sum(output).item(), time_ind)
+            for i, (layer, head_layer) in enumerate(zip(self.layers, self.head_layers)):
+                output = layer(output)
+                if head_layer is not None:
+                    img_out = head_layer(output)
+                    # normalize the final output iwth sigmoid or tanh function
+                    if not self.latent and not self.sd3latent:
+                        img_out = torch.sigmoid(img_out) if self.sigmoid else (torch.tanh(img_out) + 1) * 0.5
+                    else:
+                        # img_out = self.LeakyRelu(img_out)
+                        pass
+                    out_list.append(img_out)
+            return out_list
+        elif self.layer_fusion == -1:
+            query = self.q(static_output)
+            key = self.k(dynamic_output)
+            value = self.v(dynamic_output)
+            h = query.size(-2)
+            w = query.size(-1)
+            dim = query.size(-3)
+            query = query.flatten(-2, -1)
+            key = key.flatten(-2, -1)
+            if self.qknorm:
+                query = self.norm_q(query)
+                key = self.norm_k(key)
+            value = value.flatten(-2, -1)
+            query = rearrange(query,'b (h d) n -> b h d n ',h=self.head_num)
+            key = rearrange(key, 'b (h d) n -> b h d n ', h=self.head_num)
+            value = rearrange(value, 'b (h d) n -> b h d n ', h=self.head_num)
+            
+            # attn_map = torch.matmul(query, key.transpose(-1, -2))
+            #todo  除以缩放因子
+            # attn_map = self.attn_soft(attn_map)
+            # output = torch.matmul(attn_map, value)
+            # output = rearrange(output,'b h d n -> b (h d) n' )
+            output = F.scaled_dot_product_attention(query, key,value)
+            if torch.isnan(output).any():
+                print('output1 contains nan')
+                exit()
+            output = rearrange(output,'b h d n -> b (h d) n' )
+            output = output.view(b, -1, h, w)
+            output = self.to_out(output)
+            output = output + static_output
+            if torch.isnan(output).any():
+                print('output2 contains nan')
+                exit()
+        t5 = time()
+        if self.t_input:
+            norm_time_ind = time_ind / (self.num_frames - 1)
+            t_manipulate = self.stem_t(self.pe_t(norm_time_ind))
+            for i, (layer, head_layer, t_layer, norm_layer) in enumerate(zip(self.layers, self.head_layers, self.t_layers, self.norm_layers)):
+                if self.layer_fusion == -1:
+                    output = norm_layer(output)
+                    if torch.isnan(output).any():
+                        print(f'layer {i} : output3 contains nan')
+                        exit()
+                    t_feat = t_layer(t_manipulate)
+                    output = self.fuse_t(output, t_feat)
+                    if torch.isnan(output).any():
+                        print(t_feat.max(),t_feat.min(),t_feat.mean(),t_feat.var())
+                        print(f'layer {i} : output3.5 contains nan')
+                        exit()
+                    output = layer(output)
+                    if torch.isnan(output).any():
+                        print(t_feat.max(),t_feat.min(),t_feat.mean(),t_feat.var())
+                        print(f'layer {i} : output4 contains nan')
+                        exit()
+                else:
+                    layer_start_time = time()
+                    if i <= self.layer_fusion:
+                        if torch.isnan(static_output).any():
+                            print(f'layer {i} : static_output1 contains nan')
+                            exit()
+                        static_output = norm_layer(static_output)
+                        if torch.isnan(static_output).any():
+                            print(f'layer {i} : static_output1.5 contains nan')
+                            exit()
+                        t_feat = t_layer(t_manipulate)
+                        static_output = self.fuse_t(static_output, t_feat)
+                        if torch.isnan(static_output).any():
+                            print(t_feat.max(),t_feat.min(),t_feat.mean(),t_feat.var())
+                            print(f'layer {i} : static_output2 contains nan')
+                            exit()
+                        static_output = layer(static_output)
+                        if torch.isnan(static_output).any():
+                            print(t_feat.max(),t_feat.min(),t_feat.mean(),t_feat.var())
+                            print(f'layer {i} : static_output3 contains nan')
+                            exit()
+                    if i == self.layer_fusion:
+                        fusion_start_time = time()
+                        if self.mult:
+                            output = static_output * dynamic_output
+                        elif self.csa:
+                            # static_output = self.norm(static_output)
+                            # dynamic_output = self.norm(dynamic_output)
+                            # static_output = self.norm_attn_st(static_output)
+                            # dynamic_output = self.norm_attn_dt(dynamic_output)
+                            query = self.q(static_output)
+                            key = self.k(dynamic_output)
+                            value = self.v(dynamic_output)
+                            h = query.size(-2)
+                            w = query.size(-1)
+                            dim = query.size(-3)
+                            query = query.flatten(-2, -1)
+                            key = key.flatten(-2, -1)
+                            if self.qknorm:
+                                query = self.norm_q(query)
+                                key = self.norm_k(key)
+                            value = value.flatten(-2, -1)
+                            query = rearrange(query,'b (h d) n -> b h d n ',h=self.head_num)
+                            key = rearrange(key, 'b (h d) n -> b h d n ', h=self.head_num)
+                            value = rearrange(value, 'b (h d) n -> b h d n ', h=self.head_num)
+                            
+                            # attn_map = torch.matmul(query, key.transpose(-1, -2))
+                            #todo  除以缩放因子
+                            # attn_map = self.attn_soft(attn_map)
+                            # output = torch.matmul(attn_map, value)
+                            # output = rearrange(output,'b h d n -> b (h d) n' )
+                            output = F.scaled_dot_product_attention(query, key,value)
+                            output = rearrange(output,'b h d n -> b (h d) n' )
+                            output = output.view(b, -1, h, w)
+                            output = self.to_out(output)
+                            output = output + static_output
+
+                            # output = output + dynamic_output
+                        else:
+                            output = static_output + dynamic_output
+                        if torch.isnan(output).any():
+                            print(f'layer {i} : output4 contains nan')
+                            exit()
+                        timings['fusion'] = time() - fusion_start_time
+                    if i > self.layer_fusion:
+                        output = norm_layer(output)
+                        if torch.isnan(output).any():
+                            print(f'layer {i} : output7 contains nan')
+                            exit()
+                        t_feat = t_layer(t_manipulate)
+                        output = self.fuse_t(output, t_feat)
+                        if torch.isnan(output).any():
+                            print(f'layer {i} : output6 contains nan')
+                            exit()
+                        output = layer(output)
+                        if torch.isnan(output).any():
+                            print(f'layer {i} : output5 contains nan')
+                            exit()
+                if head_layer is not None:
+                    img_out = head_layer(output)
+                    # normalize the final output iwth sigmoid or tanh function
+                    if not self.latent and not self.sd3latent:
+                        img_out = torch.sigmoid(img_out) if self.sigmoid else (torch.tanh(img_out) + 1) * 0.5
+                    else:
+                        # img_out = self.LeakyRelu(img_out)
+                        pass
+                    out_list.append(img_out)
+        else:
+            for i, (layer, head_layer) in enumerate(zip(self.layers, self.head_layers)):
+                if self.layer_fusion == -1:
+                    output = layer(output)
+                else:
+                    layer_start_time = time()
+                    if i <= self.layer_fusion:
+                        static_output = layer(static_output)
+                    if i == self.layer_fusion:
+                        fusion_start_time = time()
+                        if self.mult:
+                            output = static_output * dynamic_output
+                        elif self.csa:
+                            # static_output = self.norm(static_output)
+                            # dynamic_output = self.norm(dynamic_output)
+                            # static_output = self.norm_attn_st(static_output)
+                            # dynamic_output = self.norm_attn_dt(dynamic_output)
+                            query = self.q(static_output)
+                            key = self.k(dynamic_output)
+                            value = self.v(dynamic_output)
+                            h = query.size(-2)
+                            w = query.size(-1)
+                            dim = query.size(-3)
+                            query = query.flatten(-2, -1)
+                            key = key.flatten(-2, -1)
+                            if self.qknorm:
+                                query = self.norm_q(query)
+                                key = self.norm_k(key)
+                            value = value.flatten(-2, -1)
+                            query = rearrange(query,'b (h d) n -> b h d n ',h=self.head_num)
+                            key = rearrange(key, 'b (h d) n -> b h d n ', h=self.head_num)
+                            value = rearrange(value, 'b (h d) n -> b h d n ', h=self.head_num)
+                            
+                            # attn_map = torch.matmul(query, key.transpose(-1, -2))
+                            #todo  除以缩放因子
+                            # attn_map = self.attn_soft(attn_map)
+                            # output = torch.matmul(attn_map, value)
+                            # output = rearrange(output,'b h d n -> b (h d) n' )
+                            output = F.scaled_dot_product_attention(query, key,value)
+                            output = rearrange(output,'b h d n -> b (h d) n' )
+                            output = output.view(b, -1, h, w)
+                            output = self.to_out(output)
+                            output = output + static_output
+
+                            # output = output + dynamic_output
+                        else:
+                            output = static_output + dynamic_output
+                        timings['fusion'] = time() - fusion_start_time
+                    if i > self.layer_fusion:
+                        output = layer(output)
+                if head_layer is not None:
+                    img_out = head_layer(output)
+                    # normalize the final output iwth sigmoid or tanh function
+                    if not self.latent and not self.sd3latent:
+                        img_out = torch.sigmoid(img_out) if self.sigmoid else (torch.tanh(img_out) + 1) * 0.5
+                    else:
+                        # img_out = self.LeakyRelu(img_out)
+                        pass
+                    out_list.append(img_out)
+            # timings[f'layer_{i}'] = time() - layer_start_time
+        # timings['layer_processing'] = time() - t5
+        # timings['total_time'] = time() - start_time
+
+        # for k, v in timings.items():
+        #     print(f"{k}: {v:.6f} seconds")
+
+        return out_list
+    def fuse_t(self, x, t):
+        # x: [B, C, H, W], normalized among C
+        # t: [B, 2* C]
+        f_dim = t.shape[-1] // 2
+        gamma = t[:, :f_dim]
+        beta = t[:, f_dim:]
+
+        gamma = gamma[..., None, None]
+        beta = beta[..., None, None]
+        out = x * gamma + beta
+        return out
+
+#config = { 'lower_width': 356, 'num_blocks': 2, 'reduction': 1.2, 'expansion': 1, 'sin_res': True, 'loss': 'L2',
+#                        'stride_list': [5], 'conv_type': 'conv',  'norm': 'in',  'act': 'swish', 
+#                        'num_key_static': nerv_st_code,  'num_key_dynamic': nerv_dt_code,  'fc_hw_dim': '12_9_50', 'dfc_hw_dim': '12_9_50',
+#                        'layer_fusion': 0, 'ks': '3_5', 'ngf': 500, 'num_frames': num_frames, 'csa': True,  
+#                        'multihead': True,  'head_num': 4, 'sd3latent': True,  'res': True,  'bias': False,  'ddim': 50,  'sdim': 50,
+#                        'mult': False,  'latent': False, 'qknorm': False, 'sigmoid': False,
+#                    }
