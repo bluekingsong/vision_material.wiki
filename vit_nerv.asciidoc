@@ -3,6 +3,239 @@ vit_decoder_config = dict(type='ViT4-XL/2', dynamic_channels=nerv_dt_channel, in
                         kernel_size_list=(4, 4), stride_list=(2, 4), padding_list=(1, 0),
                         from_pretrained='nerv_outputs/001-STViT3-XL-2/epoch173-global_step500000/ema.pt', param_key_prefix='decoder.')             
 
+model =  dict(
+    type="STDiT3-XL/2",
+    from_pretrained="mdl_open_sora_outputs/003-STDiT3-XL-2/epoch225-global_step30000/ema.pt",
+    qk_norm=True,
+    enable_flash_attn=True,
+    enable_layernorm_kernel=False,
+    ignore_shape_mismatch_para=True,
+    patch_size=(1, 1, 1),
+    x_mode='nerv',
+    vae_in_channels=16,
+    in_channels=latent_channel,
+)
+
+import os
+
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.nn as nn
+import torch.nn.functional as F
+from einops import rearrange
+from rotary_embedding_torch import RotaryEmbedding
+from timm.models.layers import DropPath
+from timm.models.vision_transformer import Mlp
+from transformers import PretrainedConfig, PreTrainedModel
+
+from opensora.acceleration.checkpoint import auto_grad_checkpoint
+from opensora.acceleration.communications import gather_forward_split_backward, split_forward_gather_backward
+from opensora.acceleration.parallel_states import get_sequence_parallel_group
+from opensora.models.layers.blocks import (
+    Attention,
+    CaptionEmbedder,
+    MultiHeadCrossAttention,
+    PatchEmbed3D,
+    PositionEmbedding2D,
+    SeqParallelAttention,
+    SeqParallelMultiHeadCrossAttention,
+    SizeEmbedder,
+    T2IFinalLayer,
+    TimestepEmbedder,
+    approx_gelu,
+    get_layernorm,
+    t2i_modulate,
+)
+from opensora.registry import MODELS
+from opensora.utils.ckpt_utils import load_checkpoint
+from opensora.models.nerv import Generator3
+from opensora.models.stdit.stvit3 import STViT3Block
+
+class ViT4Config(PretrainedConfig):
+    model_type = "STViT4"
+
+    def __init__(
+        self,
+        dynamic_channels=160,
+        in_channels=4,
+        out_channels=240,
+        hidden_size=1152,
+        depth=28,
+        num_heads=16,
+        mlp_ratio=4.0,
+        drop_path=0.0,
+        qk_norm=True,
+        enable_flash_attn=False,
+        enable_layernorm_kernel=False,
+        num_frames=[60,80,100,120,160,200,240,280,320],
+        kernel_size_list=(3, 3),
+        stride_list=(2, 5),
+        padding_list=(0, 0),
+        **kwargs,
+    ):
+        self.in_channels = in_channels
+        self.out_channels = out_channels
+        self.dynamic_channels = dynamic_channels
+        self.hidden_size = hidden_size
+        self.depth = depth
+        self.num_heads = num_heads
+        self.mlp_ratio = mlp_ratio
+        self.drop_path = drop_path
+        self.qk_norm = qk_norm
+        self.enable_flash_attn = enable_flash_attn
+        self.enable_layernorm_kernel = enable_layernorm_kernel
+        self.num_frames = num_frames
+        self.kernel_size_list = kernel_size_list
+        self.stride_list = stride_list
+        self.padding_list = padding_list
+        self.kwargs = kwargs
+        super().__init__(**kwargs)
+
+class ViT4(PreTrainedModel):
+    config_class = ViT4Config
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.in_channels = config.in_channels
+
+        # model size related
+        self.depth = config.depth
+        self.mlp_ratio = config.mlp_ratio
+        self.hidden_size = config.hidden_size
+        self.num_heads = config.num_heads
+
+        # computation related
+        self.drop_path = config.drop_path
+        self.enable_flash_attn = config.enable_flash_attn
+        self.enable_layernorm_kernel = config.enable_layernorm_kernel
+
+        # input size related
+        self.pos_embed = PositionEmbedding2D(config.hidden_size)
+        self.rope = RotaryEmbedding(dim=self.hidden_size // self.num_heads)
+
+        # embedding
+        self.x_embedder = nn.Sequential(nn.Conv2d(config.in_channels, 8*config.in_channels, 1, 1), nn.SiLU(), 
+                                        nn.Conv2d(8*config.in_channels, config.hidden_size, 1, 1), nn.SiLU())
+
+        weight_matrix = torch.zeros(max(config.num_frames), max(config.num_frames), 2, requires_grad=False)
+        frame_indices = torch.zeros(max(config.num_frames), max(config.num_frames), 2, dtype=torch.long, requires_grad=False)
+        for num_frame in config.num_frames:
+            st_ind_tensor = torch.tensor(self.get_uniform_samples(0, num_frame, num_frame//4 - 1))
+            time_ind = torch.arange(0, num_frame)
+            low_ind = torch.searchsorted(st_ind_tensor, time_ind, right=True) - 1
+            low_ind = torch.clamp(low_ind, min=0)
+            upp_ind = torch.searchsorted(st_ind_tensor, time_ind, right=True)
+            upp_ind = torch.clamp(upp_ind, max=len(st_ind_tensor)-1)
+            low_dis = torch.abs(time_ind - st_ind_tensor[low_ind])
+            upp_dis = torch.abs(st_ind_tensor[upp_ind] - time_ind)
+            total_dis = low_dis + upp_dis
+            low_weight = upp_dis / total_dis
+            low_weight = low_weight.masked_fill(torch.isnan(low_weight), 0.0)
+            upp_weight = low_dis / total_dis
+            upp_weight = upp_weight.masked_fill(torch.isnan(upp_weight), 1.0)
+            weight_matrix[num_frame - 1, time_ind, 0] = low_weight
+            weight_matrix[num_frame - 1, time_ind, 1] = upp_weight
+            frame_indices[num_frame - 1, time_ind, 0] = low_ind
+            frame_indices[num_frame - 1, time_ind, 1] = upp_ind
+        self.register_buffer('weight_matrix', weight_matrix)
+        self.register_buffer('frame_indices', frame_indices)
+ 
+        # spatial blocks
+        drop_path = [x.item() for x in torch.linspace(0, self.drop_path, config.depth)]
+        self.spatial_blocks = nn.ModuleList(
+            [
+                STViT3Block(
+                    hidden_size=config.hidden_size,
+                    num_heads=config.num_heads,
+                    mlp_ratio=config.mlp_ratio,
+                    drop_path=drop_path[i],
+                    qk_norm=config.qk_norm,
+                    enable_flash_attn=config.enable_flash_attn,
+                    enable_layernorm_kernel=config.enable_layernorm_kernel,
+                )
+                for i in range(config.depth)
+            ]
+        )
+        self.final_layer = nn.Sequential(nn.ConvTranspose2d(config.hidden_size, 8*config.in_channels, kernel_size=config.kernel_size_list[0], stride=config.stride_list[0], padding=config.padding_list[0]), nn.SiLU(), 
+                                        nn.ConvTranspose2d(8*config.in_channels, config.out_channels, kernel_size=config.kernel_size_list[1], stride=config.stride_list[1], padding=config.padding_list[1]))
+        self.upconv = nn.ConvTranspose3d(config.dynamic_channels, config.dynamic_channels, kernel_size=(4,3,3), stride=(4,1,1), padding=(0, 1, 1))
+        #self.initialize_weights()
+
+
+    def initialize_weights(self):
+        # Initialize transformer layers:
+        def _basic_init(module):
+            if isinstance(module, nn.Linear):
+                torch.nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.constant_(module.bias, 0)
+
+        self.apply(_basic_init)
+
+    def forward(self, time_ind, batch_st_codes, batch_dt_codes, num_frame):
+        assert num_frame.max().item() <= self.weight_matrix.size(0), 'invalid num_frame=%d'%(num_frame)
+        device, dtype = batch_st_codes.device, batch_st_codes.dtype
+        
+        b = time_ind.shape[0]
+        low_ind = self.frame_indices[num_frame.max() - 1, time_ind, 0]
+        upp_ind = self.frame_indices[num_frame.max() - 1, time_ind, 1]
+
+        low_weight = self.weight_matrix[num_frame.max() - 1, time_ind, 0]
+        upp_weight = self.weight_matrix[num_frame.max() - 1, time_ind, 1]
+
+        num_key_static = batch_st_codes.size(1)
+        batch_st_codes = batch_st_codes.view(b * num_key_static, batch_st_codes.shape[2], batch_st_codes.shape[3], batch_st_codes.shape[4])
+
+        low_indices = low_ind + num_key_static * torch.arange(0, b, dtype=torch.long, device=low_ind.device)
+        upp_indices = upp_ind + num_key_static * torch.arange(0, b, dtype=torch.long, device=low_ind.device)
+        frame_static_code = torch.index_select(batch_st_codes, 0, low_indices) * low_weight[:, None,None,None].to(device, dtype) + torch.index_select(batch_st_codes, 0, upp_indices) * upp_weight[:, None,None,None].to(device, dtype)
+        batch_dt_codes = rearrange(batch_dt_codes, "B T C H W -> B C T H W")
+        upsample_dynamic_code = rearrange(self.upconv(batch_dt_codes), "B C T H W -> (B T) C H W")
+
+        frame_dynamic_code = upsample_dynamic_code[time_ind + num_frame.max() * torch.arange(0, b, dtype=torch.long, device=time_ind.device)]
+        frame_code = torch.cat([frame_static_code, frame_dynamic_code], dim=1)
+        x = self.x_embedder(frame_code)
+        H, W = x.shape[2:4]
+        S = H * W
+        pos_emb = self.pos_embed(x, H, W)
+   
+        x = rearrange(x, "B C H W -> B (H W) C")
+        x = x + pos_emb
+
+        # === blocks ===
+        for spatial_block in self.spatial_blocks:
+            x = auto_grad_checkpoint(spatial_block, x, T=1, S=S)
+        x = rearrange(x, "B (H W) C -> B C H W", H=H, W=W)
+        x = self.final_layer(x)
+        return [x]
+    
+    def get_uniform_samples(self, start, end, num):
+        # 计算步长
+        step = round((end - start) / (num))
+        # 生成均匀划分的数字列表
+        samples = [round(start + i * step) for i in range(num)]
+        # 确保列表中包含第一个和最后一个数字
+        samples[0] = start
+        # samples[-1] = end - 1 31.20
+        samples.append(end - 1)
+        return samples
+
+@MODELS.register_module("ViT4-XL/2")
+def ViT4_XL_2(from_pretrained=None, **kwargs):
+    force_huggingface = kwargs.pop("force_huggingface", False)
+    ignore_shape_mismatch_para = kwargs.pop("ignore_shape_mismatch_para", False)
+    #if force_huggingface or from_pretrained is not None and not os.path.exists(from_pretrained):
+    #    model = ViT4.from_pretrained(from_pretrained, **kwargs)
+    #else:
+    config = ViT4Config(depth=28, hidden_size=1152, num_heads=16, **kwargs)
+    model = ViT4(config)
+    if from_pretrained is not None:
+        load_checkpoint(model, from_pretrained, model_name="pytorch_model.bin.index.json", ignore_shape_mismatch_para=ignore_shape_mismatch_para, param_key_prefix=kwargs.get('param_key_prefix'))
+    return model
+
+
+
 import os
 from copy import deepcopy
 import numpy as np
